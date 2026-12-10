@@ -96,10 +96,18 @@ def ingest_transcripts_from_csv(csv_path: str = None):
     """
 
     try:
+        raw_cur.execute("SELECT DISTINCT symbol FROM transcript_chunks")
+        existing_symbols = {
+            str(r["symbol"] if isinstance(r, dict) else r[0]).upper()
+            for r in raw_cur.fetchall()
+        }
         for idx, row in df.iterrows():
             symbol = str(row.get(sym_col, "")).upper().strip()
             link = str(row.get(link_col, "")).strip()
             if not link or not link.startswith("http"):
+                continue
+            if symbol in existing_symbols:
+                print(f"[{idx + 1}/{len(df)}] Skipping {symbol} (already indexed)")
                 continue
 
             print(f"[{idx + 1}/{len(df)}] Fetching PDF for {symbol}...")

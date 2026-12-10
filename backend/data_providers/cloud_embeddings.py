@@ -62,6 +62,14 @@ def resolve_embedding_provider() -> Optional[str]:
         return "gemini"
     if os.environ.get("OPENAI_EMBEDDING_API_KEY") or os.environ.get("OPENAI_API_KEY"):
         return "openai"
+
+    # Fall back to the shared LLM_API_KEY + LLM_BASE_URL used by the research agents
+    if os.environ.get("LLM_API_KEY"):
+        base_url = (os.environ.get("LLM_BASE_URL") or "").lower()
+        llm_provider = (os.environ.get("LLM_PROVIDER") or "").lower()
+        if "generativelanguage.googleapis.com" in base_url or llm_provider == "gemini":
+            return "gemini"
+        return "openai"
     return None
 
 
@@ -71,11 +79,21 @@ def _get_provider_credentials(provider: str) -> tuple[str, str]:
         model = (os.environ.get("EMBEDDING_MODEL") or DEFAULT_HF_MODEL).strip()
         return token, model
     if provider == "gemini":
-        token = (os.environ.get("GEMINI_EMBEDDING_API_KEY") or os.environ.get("GEMINI_API_KEY") or "").strip()
+        token = (
+            os.environ.get("GEMINI_EMBEDDING_API_KEY")
+            or os.environ.get("GEMINI_API_KEY")
+            or os.environ.get("LLM_API_KEY")
+            or ""
+        ).strip()
         model = (os.environ.get("EMBEDDING_MODEL") or "gemini-embedding-001").strip()
         return token, model
     if provider == "openai":
-        token = (os.environ.get("OPENAI_EMBEDDING_API_KEY") or os.environ.get("OPENAI_API_KEY") or "").strip()
+        token = (
+            os.environ.get("OPENAI_EMBEDDING_API_KEY")
+            or os.environ.get("OPENAI_API_KEY")
+            or os.environ.get("LLM_API_KEY")
+            or ""
+        ).strip()
         model = (os.environ.get("EMBEDDING_MODEL") or "text-embedding-3-small").strip()
         return token, model
     raise ValueError(f"Unsupported EMBEDDING_PROVIDER: {provider}")
