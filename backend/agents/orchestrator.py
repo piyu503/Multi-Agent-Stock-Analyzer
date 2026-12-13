@@ -13,9 +13,11 @@ Uses Annotated[List[AgentOutput], operator.add] to guarantee safe parallel state
 
 import asyncio
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 import logging
 import operator
 import os
+import re
 from typing import Annotated, Any, Dict, List, Optional, Tuple, TypedDict
 
 logger = logging.getLogger("equiagentic.orchestrator")
@@ -66,16 +68,18 @@ class AgentGraphState(TypedDict):
 async def planning_node(state: AgentGraphState) -> Dict[str, Any]:
     company = state["company_context"]
 
-    # Enrich with live free data sources (yfinance, Google News, BSE)
+    # Enrich with live free data sources (Dhan, Screener.in, yfinance, Google News, BSE, NSE)
     try:
         from data_providers.aggregator import enrich_company_with_free_sources
         enriched_company = await enrich_company_with_free_sources(company)
-    except Exception:
+    except Exception as exc:
+        logger.exception(f"Data enrichment failed for {company.get('symbol')}: {exc}")
         enriched_company = dict(company)
 
-    # Deterministic metrics calculation from enriched financials
+    # Deterministic metrics calculation from enriched financials + market data
     raw_fin = enriched_company.get("financials") or {}
-    metrics = calculate_financial_metrics(raw_fin)
+    mkt_data = enriched_company.get("market_data") or {}
+    metrics = calculate_financial_metrics(raw_fin, market_data=mkt_data)
     enriched_company["calculated_metrics"] = metrics
 
     manager = ResearchManagerAgent()
@@ -341,6 +345,53 @@ async def orchestrate_stock_research(company_context: Dict[str, Any]) -> Tuple[R
     return report, all_agent_runs
 
 
+_STOPWORDS = {
+    "the", "and", "for", "with", "that", "this", "from", "are", "was", "were",
+    "have", "has", "had", "into", "over", "under", "against", "across", "their",
+    "its", "not", "but", "can", "may", "will", "due", "any", "all", "such",
+}
+
+
+def _deduplicate_findings(items: Optional[List[str]], jaccard_threshold: float = 0.58) -> List[str]:
+    """Remove exact and near-duplicate bullet points while preserving order."""
+    if not items:
+        return []
+
+    kept: List[str] = []
+    kept_tokens: List[set] = []
+
+    for raw in items:
+        text = " ".join(str(raw or "").split()).strip()
+        if not text:
+            continue
+
+        norm = re.sub(r"[^a-z0-9\s]", " ", text.lower())
+        tokens = {t for t in norm.split() if len(t) > 2 and t not in _STOPWORDS}
+
+        is_dup = False
+        for idx, existing in enumerate(kept):
+            existing_norm = re.sub(r"[^a-z0-9\s]", " ", existing.lower())
+            if norm == existing_norm:
+                is_dup = True
+                break
+            seq_ratio = SequenceMatcher(None, norm, existing_norm).ratio()
+            if seq_ratio >= 0.72:
+                is_dup = True
+                break
+            if tokens and kept_tokens[idx]:
+                union = tokens | kept_tokens[idx]
+                jaccard = len(tokens & kept_tokens[idx]) / len(union) if union else 0.0
+                if jaccard >= jaccard_threshold:
+                    is_dup = True
+                    break
+
+        if not is_dup:
+            kept.append(text)
+            kept_tokens.append(tokens)
+
+    return kept
+
+
 def build_final_research_report(
     symbol: str,
     company_name: str,
@@ -421,6 +472,13 @@ def build_final_research_report(
 
     section_status = "generated" if not is_dev_mode else ("fallback_stub" if has_fallback else "stub")
 
+    # Deduplicate debate points & section key_points across the entire report
+    dedup_debate = BullBearDebate(
+        bull_case=_deduplicate_findings(debate.bull_case),
+        bear_case=_deduplicate_findings(debate.bear_case),
+        critical_swing_factors=_deduplicate_findings(debate.critical_swing_factors),
+    )
+
     return ResearchReport(
         report_id=f"AGY-{symbol.upper()}-{int(datetime.now().timestamp())}",
         symbol=symbol.upper(),
@@ -438,38 +496,38 @@ def build_final_research_report(
             title="Business Overview & Evidence Audit",
             status=section_status,
             summary=manager_output.summary if manager_output else "",
-            key_points=manager_output.findings if manager_output else []
+            key_points=_deduplicate_findings(manager_output.findings if manager_output else [])
         ),
         financial_analysis=ReportSection(
             title="Fundamentals & Balance Sheet Quality",
             status=section_status,
             summary=fundamentals_out.summary if fundamentals_out else "Fundamentals analysis",
-            key_points=fundamentals_out.findings if fundamentals_out else []
+            key_points=_deduplicate_findings(fundamentals_out.findings if fundamentals_out else [])
         ),
         growth_prospects=ReportSection(
             title="Growth Catalysts & Industry Position",
             status=section_status,
             summary=growth_out.summary if growth_out else "Growth analysis",
-            key_points=growth_out.findings if growth_out else []
+            key_points=_deduplicate_findings(growth_out.findings if growth_out else [])
         ),
         valuation=ReportSection(
             title="Peer Benchmarking & Valuation",
             status=section_status,
             summary=valuation_out.summary if valuation_out else "Valuation analysis",
-            key_points=valuation_out.findings if valuation_out else []
+            key_points=_deduplicate_findings(valuation_out.findings if valuation_out else [])
         ),
         risks=ReportSection(
             title="Systemic & Regulatory Risks",
             status=section_status,
             summary=risk_out.summary if risk_out else "Risk analysis",
-            key_points=risk_out.findings if risk_out else []
+            key_points=_deduplicate_findings(risk_out.findings if risk_out else [])
         ),
-        bull_vs_bear=debate,
+        bull_vs_bear=dedup_debate,
         final_assessment=ReportSection(
             title="Portfolio Manager Conviction Synthesis",
             status=section_status,
             summary=pm_output.summary if pm_output else "",
-            key_points=pm_output.findings if pm_output else []
+            key_points=_deduplicate_findings(pm_output.findings if pm_output else [])
         ),
         agent_runs=[r.model_dump() for r in all_agent_runs]
     )
@@ -813,13 +871,21 @@ async def stream_stock_research(company_context: Dict[str, Any]):
     valuation_out = find_agent("Valuation Analyst")
     trader_out = find_agent("Trader") or find_agent("Execution Trader")
 
-    bull_case = (bull_initial.findings if bull_initial else []) + (bull_reb.findings if bull_reb else [])
-    bear_case = (bear_initial.findings if bear_initial else []) + (bear_reb.findings if bear_reb else [])
+    bull_case = _deduplicate_findings((bull_initial.findings if bull_initial else []) + (bull_reb.findings if bull_reb else []))
+    bear_case = _deduplicate_findings((bear_initial.findings if bear_initial else []) + (bear_reb.findings if bear_reb else []))
+
+    swing_factors = []
+    if bull_reb and bull_reb.findings:
+        swing_factors.append(f"Bull Rebuttal Defense: {bull_reb.findings[0]}")
+    if bear_reb and bear_reb.findings:
+        swing_factors.append(f"Bear Rebuttal Challenge: {bear_reb.findings[0]}")
+    if risk_out and risk_out.findings:
+        swing_factors.append(f"Risk Invalidation Trigger: {risk_out.findings[0]}")
 
     debate = BullBearDebate(
         bull_case=bull_case,
         bear_case=bear_case,
-        critical_swing_factors=risk_out.findings if risk_out else []
+        critical_swing_factors=swing_factors if swing_factors else (risk_out.findings if risk_out else [])
     )
 
     final_report = build_final_research_report(

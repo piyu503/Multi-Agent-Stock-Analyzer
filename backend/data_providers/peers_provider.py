@@ -66,7 +66,6 @@ def get_sector_peers(
           OR sector LIKE ?
           OR industry LIKE ?
       )
-    GROUP BY isin, company_name
     ORDER BY 
         CASE WHEN market_cap_category = 'Large Cap' THEN 1 WHEN market_cap_category = 'Mid Cap' THEN 2 ELSE 3 END,
         symbol ASC
@@ -77,14 +76,19 @@ def get_sector_peers(
         clean_sec,
         f"%{primary_token}%",
         f"%{primary_token}%",
-        max_peers
+        max_peers * 3
     ))
 
     rows = cursor.fetchall()
     conn.close()
 
     peers = []
+    seen_keys = set()
     for r in rows:
+        dedup_key = (r.get("isin") or r.get("company_name") or r.get("symbol") or "").upper()
+        if dedup_key in seen_keys:
+            continue
+        seen_keys.add(dedup_key)
         peers.append({
             "symbol": r["symbol"],
             "company_name": r["company_name"],
@@ -93,6 +97,8 @@ def get_sector_peers(
             "industry": r["industry"],
             "market_cap_category": r["market_cap_category"]
         })
+        if len(peers) >= max_peers:
+            break
 
     return peers
 
@@ -100,9 +106,25 @@ def get_sector_peers(
 def get_sector_peers_with_multiples(
     sector: Optional[str],
     current_symbol: str,
-    max_peers: int = 3
+    max_peers: int = 3,
+    screener_peers: Optional[List[Dict[str, Any]]] = None
 ) -> List[Dict[str, Any]]:
-    """Retrieve top sector peers and enrich with real valuation multiples."""
+    """Retrieve top sector peers and enrich with real valuation multiples (Screener + yfinance)."""
+    if screener_peers:
+        merged: List[Dict[str, Any]] = []
+        for sp in screener_peers[:max_peers]:
+            peer_copy = dict(sp)
+            if peer_copy.get("pe") is None or peer_copy.get("pb") is None:
+                mults = fetch_single_peer_multiples(peer_copy["symbol"], peer_copy.get("exchange", "NSE"))
+                if peer_copy.get("pe") is None:
+                    peer_copy["pe"] = mults.get("pe")
+                if peer_copy.get("pb") is None:
+                    peer_copy["pb"] = mults.get("pb")
+                if peer_copy.get("market_cap_cr") is None:
+                    peer_copy["market_cap_cr"] = mults.get("market_cap_cr")
+            merged.append(peer_copy)
+        return merged
+
     peers = get_sector_peers(sector, current_symbol, max_peers)
     for p in peers:
         mults = fetch_single_peer_multiples(p["symbol"], p.get("exchange", "NSE"))

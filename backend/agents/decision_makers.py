@@ -49,7 +49,8 @@ class BullResearcherAgent(BaseAgent):
             "FACTUAL DISCIPLINE RULES:\n"
             "- If valuation multiples are elevated (P/E > 30), do not claim the stock is cheap on headline multiples; justify valuation through ROCE compounding, moat durability, and earnings visibility.\n"
             "- Never conflate ROCE with ROE.\n"
-            "- Ground all upside claims strictly in the verified financial data."
+            "- Ground all upside claims strictly in the verified financial data.\n"
+            "- NO REDUNDANCY: Make each finding distinct and non-overlapping. Never claim a metric is missing if a numeric value is provided above."
         )
 
         bear_case = evidence.get("bear_thesis")
@@ -59,8 +60,8 @@ class BullResearcherAgent(BaseAgent):
                 f"({company_context.get('symbol')}) against this Bear Case:\n"
                 f"{bear_case}\n\n"
                 f"{baseline_text}\n\n"
-                "Refute the Bear's specific risk points using the verified financial data and specialist findings above. "
-                "Defend the long-term compounding thesis with empirical operational facts."
+                "Output ONLY 2-3 new, distinct counter-arguments that directly refute the Bear's specific risk points using the verified financial data above. "
+                "Do NOT restate or repeat points from your initial bull thesis."
             )
 
         return (
@@ -76,13 +77,16 @@ class BullResearcherAgent(BaseAgent):
         sec = company_context.get("sector") or "its sector"
         is_rebuttal = bool(evidence.get("bear_thesis"))
 
-        findings = [
-            f"Competitive Moat: {name} benefits from strong brand recall and entrenched distribution across Indian tier-1/2/3 markets.",
-            "Operating Leverage: Fixed asset turnover expansion expected as incremental demand scales without proportional capex.",
-            "Structural Tailwinds: Well positioned to capture domestic demand growth in {sec}."
-        ]
         if is_rebuttal:
-            findings.append("Rebuttal to Bear: Downside risks from short-term margin compression are counteracted by pricing power.")
+            findings = [
+                "Rebuttal to Bear: Downside risks from short-term margin compression are counteracted by pricing power."
+            ]
+        else:
+            findings = [
+                f"Competitive Moat: {name} benefits from strong brand recall and entrenched distribution across Indian tier-1/2/3 markets.",
+                "Operating Leverage: Fixed asset turnover expansion expected as incremental demand scales without proportional capex.",
+                f"Structural Tailwinds: Well positioned to capture domestic demand growth in {sec}."
+            ]
 
         return AgentOutput(
             agent_name=self.name,
@@ -147,7 +151,8 @@ class BearResearcherAgent(BaseAgent):
             "- OFF-BALANCE-SHEET DEBT: Do NOT allege off-balance-sheet debt or contingent liabilities without citing a specific disclosed figure or auditor qualification from the input data.\n"
             "- PEER COMPARISON: If sector peers are missing, DO NOT claim the stock trades 'higher than sector norms'. Report multiples factually.\n"
             "- Never label high ROCE (> 25%) as unviable returns; challenge whether returns will mean-revert.\n"
-            "- Never conflate ROCE with ROE."
+            "- Never conflate ROCE with ROE.\n"
+            "- NO REDUNDANCY: Make each finding distinct and non-overlapping. Do NOT repeat 'missing data' complaints across multiple bullets—summarize any genuine data gap once at most, and never claim a metric is missing if a numeric value is provided above."
         )
 
         bull_case = evidence.get("bull_thesis")
@@ -157,8 +162,8 @@ class BearResearcherAgent(BaseAgent):
                 f"({company_context.get('symbol')}) against this Bull Case:\n"
                 f"{bull_case}\n\n"
                 f"{baseline_text}\n\n"
-                "Attack the Bull's growth and moat assumptions using the verified baseline metrics and specialist findings above. "
-                "Highlight execution bottlenecks, valuation risks, and margin vulnerabilities."
+                "Output ONLY 2-3 new, distinct counter-arguments attacking the Bull's growth and moat assumptions using the verified baseline metrics above. "
+                "Do NOT restate or repeat points from your initial bear thesis."
             )
 
         return (
@@ -173,13 +178,16 @@ class BearResearcherAgent(BaseAgent):
         name = company_context.get("company_name", sym)
         is_rebuttal = bool(evidence.get("bull_thesis"))
 
-        findings = [
-            f"Valuation Vulnerability: Premium multiples leave zero margin of safety against potential quarterly execution slips.",
-            "Input Cost Exposure: Volatility in commodity inputs and wage inflation can compress operating margins unexpectedly.",
-            "Disruptive Competition: Aggressive price discounting by new entrants poses market share erosion risks."
-        ]
         if is_rebuttal:
-            findings.append("Rebuttal to Bull: Moats are not permanent; capex cycles in Indian markets frequently experience execution delays.")
+            findings = [
+                "Rebuttal to Bull: Moats are not permanent; capex cycles in Indian markets frequently experience execution delays."
+            ]
+        else:
+            findings = [
+                "Valuation Vulnerability: Premium multiples leave zero margin of safety against potential quarterly execution slips.",
+                "Input Cost Exposure: Volatility in commodity inputs and wage inflation can compress operating margins unexpectedly.",
+                "Disruptive Competition: Aggressive price discounting by new entrants poses market share erosion risks."
+            ]
 
         return AgentOutput(
             agent_name=self.name,

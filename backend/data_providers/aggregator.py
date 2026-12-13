@@ -12,6 +12,7 @@ from data_providers.dhan_provider import fetch_dhan_intelligence
 from data_providers.news_provider import fetch_social_sentiment_stream, fetch_stock_recent_news
 from data_providers.nse_provider import fetch_nse_market_microstructure
 from data_providers.peers_provider import format_peer_comparison_text, get_sector_peers_with_multiples
+from data_providers.screener_provider import fetch_screener_data
 from data_providers.transcript_provider import fetch_transcript_insights
 from data_providers.yfinance_provider import fetch_stock_market_and_financials
 
@@ -23,9 +24,10 @@ async def enrich_company_with_free_sources(company_context: Dict[str, Any]) -> D
     company_name = company_context.get("company_name", symbol)
     scrip_code = str(company_context.get("scrip_code") or "")
 
-    # Execute ALL fetches concurrently in parallel (Dhan, Yahoo Finance, News, BSE, Transcripts, and NSE bridge)
+    # Execute ALL fetches concurrently in parallel (Dhan, Yahoo Finance, Screener.in, News, BSE, Transcripts, and NSE bridge)
     dhan_task = fetch_dhan_intelligence(symbol, exchange)
     yf_task = fetch_stock_market_and_financials(symbol, exchange)
+    screener_task = fetch_screener_data(symbol)
     news_task = fetch_stock_recent_news(company_name, symbol, max_items=6)
     sentiment_task = fetch_social_sentiment_stream(company_name, symbol, max_items=6)
     bse_task = fetch_bse_corporate_announcements(
@@ -37,12 +39,13 @@ async def enrich_company_with_free_sources(company_context: Dict[str, Any]) -> D
     transcript_task = fetch_transcript_insights(symbol)
     nse_task = fetch_nse_market_microstructure(symbol, timeout_sec=2.0)
 
-    dhan_data, market_data, news_items, sentiment_data, bse_filings, transcript_data, nse_data = await asyncio.gather(
-        dhan_task, yf_task, news_task, sentiment_task, bse_task, transcript_task, nse_task, return_exceptions=True
+    dhan_data, market_data, screener_data, news_items, sentiment_data, bse_filings, transcript_data, nse_data = await asyncio.gather(
+        dhan_task, yf_task, screener_task, news_task, sentiment_task, bse_task, transcript_task, nse_task, return_exceptions=True
     )
 
     # Safe defaults if network issues occur
     safe_market = market_data if isinstance(market_data, dict) else {}
+    safe_screener = screener_data if isinstance(screener_data, dict) and screener_data.get("status") == "success" else {}
     safe_news = news_items if isinstance(news_items, list) else []
     safe_sentiment = sentiment_data if isinstance(sentiment_data, dict) else {}
     safe_bse = bse_filings if isinstance(bse_filings, list) else []
@@ -143,15 +146,40 @@ async def enrich_company_with_free_sources(company_context: Dict[str, Any]) -> D
     enriched["nse_microstructure"] = safe_nse
     enriched["transcripts"] = safe_transcripts
 
-    # Fetch sector peers enriched with real comparative multiples
+    # Merge Screener.in valuation & market metrics as verified fallback/supplement
+    if safe_screener:
+        for m_key in (
+            "current_price", "market_cap", "pe_ratio", "pb_ratio",
+            "ev_ebitda", "dividend_yield_pct", "year_high", "year_low",
+        ):
+            if safe_market.get(m_key) is None and safe_screener.get(m_key) is not None:
+                safe_market[m_key] = safe_screener[m_key]
+        if safe_market.get("status") != "success":
+            safe_market["status"] = "success"
+            safe_market["source"] = "Screener.in (Verified Fundamentals)"
+
+    # Fetch sector peers enriched with real comparative multiples (Screener + yfinance)
     sector_str = company_context.get("sector") or company_context.get("industry") or safe_market.get("sector") or safe_market.get("industry")
-    peers = await asyncio.to_thread(get_sector_peers_with_multiples, sector_str, symbol, 3)
+    screener_peers = safe_screener.get("peers") or []
+    try:
+        peers = await asyncio.to_thread(get_sector_peers_with_multiples, sector_str, symbol, 3, screener_peers)
+    except Exception as peer_exc:
+        import logging
+        logging.getLogger("equiagentic.aggregator").warning(f"Peer lookup failed for {symbol}: {peer_exc}")
+        peers = screener_peers[:3] if screener_peers else []
     enriched["sector_peers"] = peers
     enriched["peers_benchmark_text"] = format_peer_comparison_text(peers, safe_market)
 
-    # Overlay financials if present
-    if safe_market.get("financials"):
-        enriched["financials"] = safe_market["financials"]
+    # Merge Screener financials with yfinance financials (preferring non-None values)
+    yf_fin = dict(safe_market.get("financials") or {})
+    scr_fin = dict(safe_screener.get("financials") or {})
+    merged_fin = dict(scr_fin)
+    for k, v in yf_fin.items():
+        if v is not None:
+            merged_fin[k] = v
+
+    if merged_fin:
+        enriched["financials"] = merged_fin
     elif "financials" not in enriched:
         enriched["financials"] = {}
 
